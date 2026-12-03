@@ -26,21 +26,35 @@ jobs:
       - name: Find latest monthly builder image
         id: find_image
         run: |
-          IMAGE_REF="ghcr.io/${{ github.repository_owner }}/xpra-appimage/builder"
-          # push_builder.sh tags latest + monthly-YYYY-MM. Resolve the newest
-          # monthly image with docker pull (already authenticated here), no
-          # registry API: current month, then the previous month, then latest.
-          for TAG in "monthly-$(date +%Y-%m)" \
-                     "monthly-$(date +%Y-%m -d '1 month ago')" \
-                     "latest"; do
-            if docker pull "$IMAGE_REF:$TAG" >/dev/null 2>&1; then
-              echo "builder_image=$IMAGE_REF:$TAG" >> $GITHUB_OUTPUT
-              echo "Using image: $IMAGE_REF:$TAG"
+          OWN_REF="ghcr.io/${{ github.repository_owner }}/xpra-appimage/build-env-centos8"
+          BUILDER_REF="ghcr.io/c0xc/xpra-appimage-builder/build-env-centos8"
+          # vars.BUILDER_IMAGE_MODE, default prefer-own:
+          #   prefer-own   own registry first, builder registry as fallback
+          #   newest-tag   month age first, own registry wins on equal month
+          MODE="${{ vars.BUILDER_IMAGE_MODE || 'prefer-own' }}"
+          TAGS=("monthly-$(date +%Y-%m)" \
+                "monthly-$(date +%Y-%m -d '1 month ago')" \
+                "latest")
+          CANDIDATES=()
+          case "$MODE" in
+            newest-tag)
+              for TAG in "${TAGS[@]}"; do
+                for REF in "$OWN_REF" "$BUILDER_REF"; do CANDIDATES+=("$REF:$TAG"); done
+              done ;;
+            prefer-own|*)
+              for REF in "$OWN_REF" "$BUILDER_REF"; do
+                for TAG in "${TAGS[@]}"; do CANDIDATES+=("$REF:$TAG"); done
+              done ;;
+          esac
+          for IMAGE in "${CANDIDATES[@]}"; do
+            if docker pull "$IMAGE" >/dev/null 2>&1; then
+              echo "builder_image=$IMAGE" >> $GITHUB_OUTPUT
+              echo "Using image: $IMAGE (mode: $MODE)"
               exit 0
             fi
           done
-          echo "builder_image=$IMAGE_REF:latest" >> $GITHUB_OUTPUT
-          echo "No monthly tag found, using :latest"
+          echo "builder_image=$BUILDER_REF:latest" >> $GITHUB_OUTPUT
+          echo "No candidate image pulled in either registry"
       - name: Pull builder image
         run: |
           docker pull ${{ steps.find_image.outputs.builder_image }}
